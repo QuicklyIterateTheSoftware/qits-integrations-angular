@@ -6,6 +6,7 @@ import { PactV4 } from '@pact-foundation/pact';
 import {
   addGoldenInteraction,
   assertPactFile,
+  exampleHeaders,
   examplePath,
   exampleQuery,
   goldenMasters,
@@ -27,6 +28,8 @@ const NAMED = {
   version: '2100.1.0',
 } as const;
 const PROJECT_ID = '00000000-0000-4000-8000-000000000002';
+/** A state's own caller (ticket qits-2805), as a provider's state hands it out. */
+const BEARER = 'Bearer contract-0001';
 /** A recorded text body (ticket qits-2058): it looks like JSON in no place, and ends in a newline. */
 const THING_PAGE = '<!doctype html>\n<h1>Thing “a”</h1>\n';
 
@@ -164,6 +167,33 @@ function project(): string {
             method: 'GET',
             path: '/sboms',
             query: { coordinate: '{maven}' },
+            status: 200,
+            file: 'get-thing.json',
+          },
+        ],
+      },
+      {
+        name: 'a caller signed in',
+        params: { authorization: BEARER, tenant: 'qits' },
+        operations: [
+          {
+            operationId: 'getMine',
+            method: 'GET',
+            path: '/mine',
+            headers: {
+              Authorization: '{authorization}',
+              'X-Tenant': 'tenant {tenant}',
+              'X-Plain': 'yes',
+            },
+            status: 200,
+            file: 'get-thing.json',
+            frozen: { ids: ['$.id'] },
+          },
+          {
+            operationId: 'getOther',
+            method: 'GET',
+            path: '/other',
+            headers: { Authorization: '{missing}' },
             status: 200,
             file: 'get-thing.json',
           },
@@ -667,6 +697,90 @@ describe('golden-master-pact', () => {
       });
       const named = await written('findSboms', `/sboms?coordinate=${NAMED.maven}`);
       expect(named.request.query).toEqual({ coordinate: [NAMED.maven] });
+    });
+  });
+
+  describe('request headers (ticket qits-2805)', () => {
+    const trigger = { kind: 'ui', app: 'qits-demo-app', interaction: 'open-mine' } as const;
+
+    /** Adds getMine, calls it with `headers`, and returns the interaction as written. */
+    async function written(headers: Record<string, string>, dir: string) {
+      const masters = goldenMasters(PACKAGE, 'qits-demo', root);
+      const pact = new PactV4({ consumer: 'qits-demo-app', provider: 'qits-demo-service', dir });
+      await addGoldenInteraction(pact, masters, {
+        provider: 'qits-demo-service',
+        state: 'a caller signed in',
+        operationId: 'getMine',
+        trigger,
+        consumes: ['name'],
+      }).executeTest(async (server) => {
+        await fetch(`${server.url}/mine`, { headers });
+      });
+      const file = join(dir, 'qits-demo-app-qits-demo-service.json');
+      return JSON.parse(readFileSync(file, 'utf8')).interactions[0];
+    }
+
+    it('reads the recorded request headers, and exampleHeaders fills in the state’s values', () => {
+      const masters = goldenMasters(PACKAGE, 'qits-demo', root);
+      const op = masters.operation('a caller signed in', 'getMine');
+      expect(op.headers).toEqual({
+        Authorization: '{authorization}',
+        'X-Tenant': 'tenant {tenant}',
+        'X-Plain': 'yes',
+      });
+      expect(exampleHeaders(op)).toEqual({
+        Authorization: BEARER,
+        'X-Tenant': 'tenant qits',
+        'X-Plain': 'yes',
+      });
+      expect(masters.operation('a thing exists', 'getThing').headers).toEqual({});
+      expect(exampleHeaders(masters.operation('a thing exists', 'getThing'))).toEqual({});
+      expect(() => exampleHeaders(masters.operation('a caller signed in', 'getOther'))).toThrow(
+        "state 'a caller signed in' has no param 'missing'",
+      );
+    });
+
+    it('sends each header, a templated one as a provider-state expression with the state’s value', async () => {
+      const masters = goldenMasters(PACKAGE, 'qits-demo', root);
+      const request = (
+        await written(
+          exampleHeaders(masters.operation('a caller signed in', 'getMine')),
+          join(root, 'pacts-headers'),
+        )
+      ).request;
+      expect(request.headers).toEqual({
+        Authorization: [BEARER],
+        'X-Tenant': ['tenant qits'],
+        'X-Plain': ['yes'],
+      });
+      expect(request.generators).toEqual({
+        header: {
+          Authorization: { type: 'ProviderState', expression: '${authorization}' },
+          'X-Tenant': { type: 'ProviderState', expression: 'tenant ${tenant}' },
+        },
+      });
+      expect(request.matchingRules.header.Authorization.matchers).toEqual([{ match: 'type' }]);
+      expect(request.matchingRules.header['X-Plain']).toBeUndefined();
+    });
+
+    it('refuses a call without a recorded header', async () => {
+      await expect(
+        written({ 'X-Tenant': 'tenant qits', 'X-Plain': 'yes' }, join(root, 'pacts-no-bearer')),
+      ).rejects.toThrow();
+    });
+
+    it('refuses a header naming a param the state lacks', () => {
+      const masters = goldenMasters(PACKAGE, 'qits-demo', root);
+      const pact = new PactV4({ consumer: 'c-app', provider: 'p-service', dir: root });
+      expect(() =>
+        addGoldenInteraction(pact, masters, {
+          provider: 'p-service',
+          state: 'a caller signed in',
+          operationId: 'getOther',
+          trigger,
+          consumes: [],
+        }),
+      ).toThrow("state 'a caller signed in' has no param 'missing'");
     });
   });
 

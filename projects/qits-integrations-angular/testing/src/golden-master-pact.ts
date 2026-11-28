@@ -65,6 +65,7 @@ import {
   MatchersV3,
   type PactV4,
   type ProviderStateInjectedValue,
+  type TemplateHeaders,
   type TemplateQuery,
 } from '@pact-foundation/pact';
 import type { RouteLookup } from './route-ledger';
@@ -94,6 +95,11 @@ export interface GoldenOperation {
   readonly query: Readonly<Record<string, string>>;
   /** The JSON body the recording sent (a write's request); undefined when it sent none. */
   readonly body: Json | undefined;
+  /**
+   * The request headers the recording sent, by name, values with `{param}` placeholders of
+   * `params` (`Authorization: {authorization}`, ticket qits-2805); empty when it sent none.
+   */
+  readonly headers: Readonly<Record<string, string>>;
   readonly status: number;
   /**
    * The recorded body's file; null when the answer has no recorded body (a 204, a blob's bytes). A
@@ -120,6 +126,7 @@ interface Index {
       path: string;
       query?: Record<string, string>;
       body?: Json;
+      headers?: Record<string, string>;
       status: number;
       responseHeaders?: Record<string, string>;
       file: string | null;
@@ -204,6 +211,7 @@ export function goldenMasters(
       path: op.path,
       query: { ...(op.query ?? {}) },
       body: op.body,
+      headers: { ...(op.headers ?? {}) },
       status: op.status,
       file: op.file,
       responseHeaders: { ...(op.responseHeaders ?? {}) },
@@ -271,6 +279,18 @@ export function examplePath(op: GoldenOperation): string {
 export function exampleQuery(op: GoldenOperation): Record<string, string> {
   return Object.fromEntries(
     Object.entries(op.query).map(([key, value]) => [key, withExampleParams(value, op)]),
+  );
+}
+
+/**
+ * The request headers with every `{param}` in each value replaced by the state's example value,
+ * verbatim (ticket qits-2805): what the consumer's call sends in the pact spec, such as the state's
+ * own `Authorization`. A header is a requirement on the mock server, so a spec whose interaction
+ * carries one sends exactly these.
+ */
+export function exampleHeaders(op: GoldenOperation): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(op.headers).map(([name, value]) => [name, withExampleParams(value, op)]),
   );
 }
 
@@ -385,6 +405,9 @@ export function useRouteLookup(lookup: RouteLookup | undefined): () => void {
  * carries:
  *
  * - the provider state with its params;
+ * - each recorded request header (ticket qits-2805), a value with a `{param}` as a provider-state
+ *   expression whose example is the state's value ({@link providerStateHeaders}), any other as the
+ *   plain string recorded; the consumer's call must send them ({@link exampleHeaders});
  * - the path, and each query value, as a provider-state expression only when it holds a `{param}`
  *   (pact-jvm resolves a parameterless expression to a path that misses the route); a query value
  *   without a placeholder is sent as the plain string it was recorded with. The path's example is
@@ -447,12 +470,14 @@ export function addGoldenInteraction(
       .reference('qits-via', 'version', via.version);
   }
   const query = op.query;
+  const headers = op.headers;
   const sent = op.body;
-  // The request as recorded: its query (a provider-state expression for any value with a
-  // `{param}`), and a write's JSON body, matched exactly.
+  // The request as recorded: its headers and query (a provider-state expression for any value
+  // with a `{param}`), and a write's JSON body, matched exactly.
   const request =
-    Object.keys(query).length || sent !== undefined
+    Object.keys(query).length || Object.keys(headers).length || sent !== undefined
       ? interaction.withRequest(op.method, path, (builder) => {
+          if (Object.keys(headers).length) builder.headers(providerStateHeaders(op));
           if (Object.keys(query).length) builder.query(providerStateQuery(op));
           if (sent !== undefined) builder.jsonBody(sent);
         })
@@ -513,6 +538,28 @@ function providerStateQuery(op: GoldenOperation): TemplateQuery {
       key,
       /\{\w+}/.test(value)
         ? pinnedToExample(value.replace(/\{(\w+)}/g, '$${$1}'), example[key])
+        : value,
+    ]),
+  );
+}
+
+/**
+ * `op.headers`, each value that holds a `{param}` as `fromProviderState` with its
+ * {@link exampleHeaders} value as the example (ticket qits-2805); a value without one is sent as the
+ * plain string recorded.
+ *
+ * The provider's verifier replays the expression with the value its state returns, so it calls as
+ * the state's own caller (the bearer the golden master was recorded with), never as a default one.
+ * Unlike a path or a query value the header is not pinned to its example: the mock server takes any
+ * value of the header, but requires the header itself, so a consumer that sends no credential fails.
+ */
+function providerStateHeaders(op: GoldenOperation): TemplateHeaders {
+  const example = exampleHeaders(op);
+  return Object.fromEntries(
+    Object.entries(op.headers).map(([name, value]) => [
+      name,
+      /\{\w+}/.test(value)
+        ? MatchersV3.fromProviderState(value.replace(/\{(\w+)}/g, '$${$1}'), example[name])
         : value,
     ]),
   );

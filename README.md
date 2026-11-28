@@ -1321,6 +1321,13 @@ assertPactFile(
   pinned the same way to its example from `exampleQuery(op)`, which the mock server compares
   decoded (`?q=a%20b` and `?q=a+b` both match `a b`). The provider-state generators are unchanged,
   so what a provider verifies is too.
+- **The recorded request headers are sent** (ticket qits-2805): the index's `headers`
+  (`op.headers`, such as `Authorization: {authorization}`) become the request's headers, a value
+  holding a `{param}` as a provider-state expression with the state's value as its example
+  (`fromProviderState`), any other as the plain string. The provider's verifier then calls as the
+  state's own caller, the one the golden master was recorded with. The mock server requires each
+  header (any value), so **the spec's call must send them**: `exampleHeaders(op)` gives the
+  state's values, ready for an interceptor or the generated client's `headers`.
 - **The library's version is no contract.** `assertPactFile` and `assertPactPart` mask
   `qits-via.version` on both sides: a difference in it alone rewrites the committed file and logs
   `qits-via version refreshed <old> → <new> (<file>)`, without `QITS_GOLDEN_UPDATE`. Any other
