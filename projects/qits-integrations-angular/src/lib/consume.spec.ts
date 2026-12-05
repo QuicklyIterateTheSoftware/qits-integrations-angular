@@ -55,6 +55,20 @@ describe('Consumed', () => {
     expectTypeOf<Consumed<List, ['entries']>>().toEqualTypeOf<{ entries?: List['entries'] }>();
   });
 
+  it('keeps the whole value for $, a bare scalar too (qits-3173)', () => {
+    expectTypeOf<Consumed<boolean, ['$']>>().toEqualTypeOf<boolean>();
+    expectTypeOf<Consumed<List, ['$']>>().toEqualTypeOf<List>();
+  });
+
+  it('reads the JSONPath spellings as the dotted ones', () => {
+    expectTypeOf<Consumed<List, ['$.entries[*].project.id']>>().toEqualTypeOf<
+      Consumed<List, ['entries[].project.id']>
+    >();
+    expectTypeOf<Consumed<List['entries'] & {}, ['$[*].tags']>>().toEqualTypeOf<
+      { tags?: string[][] }[]
+    >();
+  });
+
   it('keeps nothing for an empty list', () => {
     expectTypeOf<Consumed<Project, typeof NOTHING>>().toEqualTypeOf<Record<never, never>>();
   });
@@ -68,6 +82,14 @@ describe('consume', () => {
     expect(response.status).toBe(200);
     // @ts-expect-error -- id is not listed
     void data?.entries?.[0].project?.id;
+  });
+
+  it('hands a bare scalar answer back whole with $ (qits-3173)', async () => {
+    const toggle = Promise.resolve({ data: false, error: undefined, response: { status: 200 } });
+    const paths = ['$'] as const;
+    const { data } = await consume(toggle, paths);
+    expectTypeOf(data).toEqualTypeOf<boolean>();
+    expect(data).toBe(false);
   });
 
   it('narrows the error to nothing unless told otherwise', async () => {

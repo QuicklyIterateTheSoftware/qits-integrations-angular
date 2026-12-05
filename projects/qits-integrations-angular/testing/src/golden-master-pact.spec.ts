@@ -135,6 +135,14 @@ function project(): string {
             file: 'get-numbers.json',
             frozen: {},
           },
+          {
+            operationId: 'getToggle',
+            method: 'GET',
+            path: '/toggles/{thingId}',
+            status: 200,
+            file: 'get-toggle.json',
+            frozen: {},
+          },
         ],
       },
       {
@@ -274,6 +282,8 @@ function project(): string {
   // `1.5E8`, ticket qits-2396) next to a plain integer: both must bind with the same `type`
   // matcher.
   writeFileSync(join(tree, 'get-numbers.json'), JSON.stringify({ ratio: 1.5, count: 3 }));
+  // A bare scalar answer (qits-toggles' getToggleBoolean, ticket qits-3173): no path below the root.
+  writeFileSync(join(tree, 'get-toggle.json'), 'false');
   return root;
 }
 
@@ -1027,6 +1037,47 @@ describe('golden-master-pact', () => {
       expect(get.response.status).toBe(200);
       expect(get.response.body).toBeUndefined();
       expect(get.response.headers).toBeUndefined();
+    });
+
+    it('binds a bare scalar answer whole with $, and the mock server answers it (qits-3173)', async () => {
+      const masters = goldenMasters(PACKAGE, 'qits-demo', root);
+      const dir = join(root, 'pacts');
+      const pact = new PactV4({ consumer: 'qits-demo-app', provider: 'qits-demo-service', dir });
+      let answer: { contentType: string | null; body: unknown } | undefined;
+      await addGoldenInteraction(pact, masters, {
+        provider: 'qits-demo-service',
+        state: 'a thing exists',
+        operationId: 'getToggle',
+        trigger: { kind: 'ui', app: 'qits-demo-app', interaction: 'open-thing' },
+        consumes: ['$'],
+      }).executeTest(async (server) => {
+        const response = await fetch(`${server.url}/toggles/${ID}`);
+        answer = { contentType: response.headers.get('content-type'), body: await response.json() };
+      });
+      expect(answer).toEqual({ contentType: 'application/json', body: false });
+      const file = join(dir, 'qits-demo-app-qits-demo-service.json');
+      const { response } = JSON.parse(readFileSync(file, 'utf8')).interactions[0];
+      expect(response.body.content).toBe(false);
+      expect(response.body.contentType).toBe('application/json');
+      expect(response.matchingRules.body).toEqual({
+        $: { combine: 'AND', matchers: [{ match: 'type' }] },
+      });
+      expect(response.matchingRules.header['Content-Type'].matchers[0]).toMatchObject({
+        match: 'regex',
+        regex: 'application/json.*',
+      });
+    });
+
+    it('reads $ as the whole body and the JSONPath spellings as the dotted ones', async () => {
+      expect((await written('getThing', ['$'])).response.body.content).toEqual({
+        id: ID,
+        name: 'a',
+        created: '2026-01-01T00:00:00Z',
+        backup: null,
+      });
+      rmSync(join(root, 'pacts'), { recursive: true, force: true });
+      const list = await written('listThings', ['$.entries[*].size']);
+      expect(list.response.body.content).toEqual({ entries: [{ size: 3 }] });
     });
 
     it('refuses a path the recorded body does not hold', () => {

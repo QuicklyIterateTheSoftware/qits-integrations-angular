@@ -16,7 +16,8 @@
  * THE PACT BINDS ONLY WHAT THE CONSUMER READS. The golden master holds the provider's whole answer;
  * each interaction names the body paths its consumer actually reads (`consumes`), and the pact's
  * body holds those and nothing else. Every other field stays free for the provider to change.
- * `consumes: []` means the consumer relies on the status alone: the pact then has no body and no
+ * `consumes: ['$']` binds the whole body: the way to bind an answer that is a bare scalar (a JSON
+ * `false`), which has no path below the root. `consumes: []` means the consumer relies on the status alone: the pact then has no body and no
  * `Content-Type`. An answer that is not JSON (a blob's bytes) is recorded without a body; its
  * interaction names the media type it expects (`response`), and the pact binds that `Content-Type`
  * and, given example bytes, a body of that media type.
@@ -363,7 +364,11 @@ export interface GoldenInteraction {
    *
    * - `project.name`: that field (a whole object or array, if that is what it holds);
    * - `entries[].project.id`: that field in every element of `entries`;
-   * - `entries[]`: the elements themselves, without any of their fields (the consumer counts them).
+   * - `entries[]`: the elements themselves, without any of their fields (the consumer counts them);
+   * - `$`: the whole body. This is how an answer that is a bare scalar (`false`, `42`, `"x"`) is
+   *   bound: the pact's body is that value under a type match at `$`.
+   *
+   * The JSONPath spellings are accepted too: `$.project.name`, `$.entries[*].project.id`.
    *
    * `[]` (empty): the consumer reads the status only, so the pact has no body. A path that is not
    * in the recorded body throws. Must be `[]` with {@link response}.
@@ -613,10 +618,18 @@ interface Pick {
 
 const pick = (): Pick => ({ whole: false, keys: new Map() });
 
-/** One path's steps: a key, or `[]` for the elements of an array. */
+/**
+ * One path's steps: a key, or `[]` for the elements of an array. Accepts the dotted form
+ * (`entries[].id`) and JSONPath (`$.entries[*].id`); `$` alone is no steps, the whole body (as the
+ * Java `PactBodies.steps` does).
+ */
 function steps(path: string): string[] {
+  let p = path.replaceAll('[*]', '[]');
+  if (p === '$') return [];
+  if (p.startsWith('$.')) p = p.slice(2);
+  else if (p.startsWith('$[')) p = p.slice(1);
   const out: string[] = [];
-  for (const segment of path.split('.')) {
+  for (const segment of p.split('.')) {
     const match = /^([^[\]]*)((?:\[\])*)$/.exec(segment);
     if (!match || (!match[1] && !match[2])) throw new Error(`consumes '${path}' is not a path`);
     if (match[1]) out.push(match[1]);
@@ -643,8 +656,9 @@ function consumed(body: Json, consumes: readonly string[], op: GoldenOperation):
     for (const step of walk) {
       node = step === '[]' ? (node.elements ??= pick()) : (node.keys.get(step) ?? set(node, step));
     }
-    // `entries[]` reads the elements, not their fields: only a path ending in a key reads it whole.
-    if (walk[walk.length - 1] !== '[]') node.whole = true;
+    // `entries[]` reads the elements, not their fields: only a path ending in a key (or `$`, the
+    // empty walk) reads it whole.
+    if (walk.length === 0 || walk[walk.length - 1] !== '[]') node.whole = true;
   }
   return project(body, root);
 }

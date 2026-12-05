@@ -13,7 +13,11 @@
  *
  * - `project.name`: that field (a whole object or array, if that is what it holds);
  * - `entries[].project.id`: that field in every element of `entries`;
- * - `entries[]`: the elements themselves, without any of their fields (the store counts them).
+ * - `entries[]`: the elements themselves, without any of their fields (the store counts them);
+ * - `$`: the whole body. This is how a bare scalar answer (`false`) is read: `consume(call, ['$'])`
+ *   keeps `data` as it is, and the pact spec's `consumes: ['$']` binds the whole body.
+ *
+ * The JSONPath spellings mean the same: `$.project.name`, `$.entries[*].project.id`.
  *
  * An empty list means the store reads nothing from the body (the status, at most).
  */
@@ -25,12 +29,27 @@ type Segment<S extends string> = S extends `${infer K}[]`
     ? []
     : [S];
 
+/** Every `[*]` spelled `[]`. */
+type Star<S extends string> = S extends `${infer A}[*]${infer B}` ? `${A}[]${Star<B>}` : S;
+
 /**
- * The steps of one path. A path that ends in a key reads that value whole, marked `'*'`; one that
- * ends in `[]` reads the elements without their fields.
+ * The steps of one path. `$` is the whole value, marked `'*'` with no step before it; a `$.` or `$`
+ * prefix (JSONPath) is dropped. A path that ends in a key reads that value whole, marked `'*'`; one
+ * that ends in `[]` reads the elements without their fields.
  */
-type Steps<P extends string> = P extends `${infer H}.${infer R}`
-  ? [...Segment<H>, ...Steps<R>]
+type Steps<P extends string> =
+  Star<P> extends infer Q extends string
+    ? Q extends '$'
+      ? ['*']
+      : Q extends `$.${infer R}`
+        ? DottedSteps<R>
+        : Q extends `$[${infer R}`
+          ? DottedSteps<`[${R}`>
+          : DottedSteps<Q>
+    : never;
+
+type DottedSteps<P extends string> = P extends `${infer H}.${infer R}`
+  ? [...Segment<H>, ...DottedSteps<R>]
   : P extends `${string}[]`
     ? Segment<P>
     : [...Segment<P>, '*'];
